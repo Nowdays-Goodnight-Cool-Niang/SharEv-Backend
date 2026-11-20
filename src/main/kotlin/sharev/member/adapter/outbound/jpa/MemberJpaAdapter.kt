@@ -167,7 +167,7 @@ class MemberJpaAdapter(
         return memberRepository.findAllByTeamId(teamId)
             .map {
                 val account = it.account
-                return@map TeamMembers(account.name, account.email, it.role.name)
+                return@map TeamMembers(requireNotNull(it.id), account.name, account.email, it.role.name)
             }
     }
 

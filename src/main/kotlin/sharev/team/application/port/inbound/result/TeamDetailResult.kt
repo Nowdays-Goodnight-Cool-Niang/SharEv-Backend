@@ -2,6 +2,7 @@ package sharev.team.application.port.inbound.result
 
 import sharev.team.domain.model.TeamCertification
 import java.time.LocalDateTime
+import java.util.*
 
 data class TeamDetailResult(
     val id: Long,
@@ -15,6 +16,7 @@ data class TeamDetailResult(
 )
 
 data class GatheringInfoResult(
+    val gatheringId: UUID,
     val title: String,
     val startAt: LocalDateTime?,
     val endAt: LocalDateTime?,
@@ -22,6 +24,7 @@ data class GatheringInfoResult(
 )
 
 data class TeamMemberInfoResult(
+    val memberId: Long,
     val name: String,
     val email: String,
     val role: String,

@@ -131,7 +131,7 @@ class GatheringJpaAdapter(
 
     override fun findGatheringsByTeamId(teamId: Long): List<TeamGatherings> {
         return loadAllByTeam(teamId).map {
-            TeamGatherings(it.title, it.startAt, it.endAt, it.place)
+            TeamGatherings(it.id, it.title, it.startAt, it.endAt, it.place)
         }
     }
 

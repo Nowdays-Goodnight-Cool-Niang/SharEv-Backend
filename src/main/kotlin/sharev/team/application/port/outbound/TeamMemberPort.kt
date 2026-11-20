@@ -5,6 +5,7 @@ fun interface TeamMemberPort {
 }
 
 data class TeamMembers(
+    val memberId: Long,
     val name: String,
     val email: String,
     val role: String,
