@@ -4,8 +4,8 @@
 #   loadtest/scripts/failure-run.sh <변형> <DB 지연 ms> <도착률> <초> <kill|restart> <앱 서비스> <시작 뒤 몇 초> [라벨]
 #   예) RANGE_SIZE=100 loadtest/scripts/failure-run.sh range 0 60 120 kill app2 40 fail-kill-range100
 # kill    = docker kill(SIGKILL) → RESTART_AFTER초(기본 10) 뒤 docker compose start
-# restart = docker compose restart(SIGTERM → 정상 종료 → 기동)
-# 환경변수: RANGE_SIZE · WARMUP_RATE(10) · WARMUP_HOLD(30s) · REQ_TIMEOUT(10s) · RESTART_AFTER(10)
+# restart = docker compose stop(SIGTERM → 정상 종료) → docker compose start
+# 환경변수: RANGE_SIZE · WARMUP_RATE(10) · WARMUP_HOLD(30s) · REQ_TIMEOUT(10s) · RESTART_AFTER(10) · KEEP_STACK(비면 내림)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -29,6 +29,7 @@ wait_up() {
 port_of() { case "$1" in app1) echo 8081 ;; app2) echo 8082 ;; app3) echo 8083 ;; esac; }
 
 "${compose[@]}" --profile tools --profile tracing down -v > /dev/null 2>&1 || true
+. loadtest/scripts/lib-cleanup.sh
 VARIANT="$variant" "${compose[@]}" up -d --build > /dev/null 2>&1
 wait_up 8081 8082 8083
 echo "[$label] variant=$("${compose[@]}" exec -T app1 printenv VARIANT) N=$("${compose[@]}" exec -T app1 printenv RANGE_SIZE) rate=$rate secs=$secs action=$action target=$target at=${at}s"
@@ -44,15 +45,16 @@ SESSIONS_FILE="$sessions" RATES="${WARMUP_RATE:-10}" HOLD="${WARMUP_HOLD:-30s}" 
 
 gathering=$(loadtest/scripts/create-gatherings.sh 1 "$label")
 echo "$gathering" > "$R/$label.gathering"
+rm -f "$R/$label.409.log" # k6는 이어 쓰므로 같은 라벨의 이전 t0가 남지 않게 지운다
 loadtest/scripts/sample-pg.sh "$R/$label-pg.csv" $((secs + 90)) &
 spg=$!
 loadtest/scripts/sample-hikari.sh "$R/$label-hikari.csv" $((secs + 90)) &
 shk=$!
 loadtest/scripts/sample-docker.sh "$R/$label-docker.csv" $((secs + 90)) &
 sdk=$!
-(SESSIONS_FILE="$sessions" STEPS="$rate" STEP_SECONDS="${secs}s" REQ_TIMEOUT="${REQ_TIMEOUT:-10s}" GAP=10s \
+SESSIONS_FILE="$sessions" STEPS="$rate" STEP_SECONDS="${secs}s" REQ_TIMEOUT="${REQ_TIMEOUT:-10s}" GAP=10s \
   GATHERING_IDS="$gathering" RUN_ID="$label" K6_CSV_TIME_FORMAT=unix_milli \
-  loadtest/scripts/run-k6.sh --out "csv=/results/$label.samples.csv.gz" > "$R/$label-k6.txt" 2>&1 || true) &
+  loadtest/scripts/run-k6.sh --out "csv=/results/$label.samples.csv.gz" > "$R/$label-k6.txt" 2>&1 &
 k6=$!
 
 # 부하 시작(t0) 뒤 at초에 사건을 일으킨다
@@ -60,8 +62,13 @@ t0=""
 for _ in $(seq 1 600); do
   t0=$( { grep -o 'ladder_start t0=[0-9]*' "$R/$label.409.log" 2> /dev/null || true; } | head -1 | cut -d= -f2)
   [ -n "$t0" ] && break
+  kill -0 "$k6" 2> /dev/null || break
   sleep 1
 done
+if [ -z "$t0" ]; then
+  echo "[$label] 시작 신호(ladder_start)를 받지 못해 사건을 일으키지 않고 끝냅니다 · $R/$label-k6.txt" >&2
+  exit 1
+fi
 while [ "$(now_ms)" -lt $((t0 + at * 1000)) ]; do sleep 0.2; done
 events="$R/$label-events.txt"
 {
@@ -77,8 +84,9 @@ if [ "$action" = "kill" ]; then
   "${compose[@]}" start "$target" > /dev/null 2>&1
 else
   echo "event_ms=$(now_ms)" >> "$events"
-  "${compose[@]}" restart "$target" > /dev/null 2>&1
+  "${compose[@]}" stop "$target" > /dev/null 2>&1
   echo "start_ms=$(now_ms)" >> "$events"
+  "${compose[@]}" start "$target" > /dev/null 2>&1
 fi
 wait_up "$(port_of "$target")" && echo "up_ms=$(now_ms)" >> "$events"
 cat "$events" | tr '\n' ' '; echo
@@ -109,8 +117,6 @@ loadtest/scripts/integrity.sh "$gathering" "$R/$label.409.log" > "$R/$label-inte
   "SELECT join_order, (EXTRACT(EPOCH FROM created_at) * 1000)::BIGINT FROM cards WHERE gathering_id = '$gathering'" > "$R/$label-cards-time.csv"
 rm -f "$R/$label-login.sessions.json"
 
-loadtest/scripts/latency.sh 0 > /dev/null 2>&1 || true
-"${compose[@]}" --profile tools --profile tracing down -v > /dev/null 2>&1 || true
-
 python3 -I loadtest/scripts/ladder-report.py "$R" "$label" > "$R/$label-report.md"
 python3 -I loadtest/scripts/block-report.py "$R" "$label" | tee "$R/$label-blocks.md"
+finished=1

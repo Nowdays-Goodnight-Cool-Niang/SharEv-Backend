@@ -42,6 +42,10 @@ const SESSIONS_FILE = __ENV.SESSIONS_FILE || '';
 const SHARED = SESSIONS_FILE
   ? new SharedArray('sessions', () => {
       const saved = JSON.parse(open(SESSIONS_FILE));
+      // 세션 순서 = 계정 순서라 시작 계정이 다르면 409 로그 · 보고서의 계정이 실제 세션과 어긋난다.
+      if (saved.accountIdStart !== ACCOUNT_ID_START) {
+        throw new Error(`세션 파일의 시작 계정(${saved.accountIdStart})과 ACCOUNT_ID_START(${ACCOUNT_ID_START})가 다릅니다: ${SESSIONS_FILE}`);
+      }
       return [saved.cookieName].concat(saved.sessions);
     })
   : null;
@@ -206,7 +210,7 @@ export function setup() {
     });
   }
 
-  return { cookieName, sessions };
+  return { cookieName, accountIdStart: ACCOUNT_ID_START, sessions };
 }
 
 export function noop() {}
@@ -280,6 +284,7 @@ export function handleSummary(data) {
     rampSeconds: RAMP,
     gapSeconds: GAP,
     accounts: LIMIT,
+    accountIdStart: ACCOUNT_ID_START,
     reqTimeout: REQ_TIMEOUT,
     stages: STAGES,
     ladder: LADDER

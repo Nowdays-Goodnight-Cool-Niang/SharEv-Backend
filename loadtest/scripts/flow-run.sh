@@ -7,7 +7,7 @@
 # 장면 A: STEPS(30,60,100,120,140,170,200) · STEP_SECONDS(10)
 # 장면 B: RATE(100) · SECS(60) · WINDOW(5) · DROP_AT(20) · DROP_FOR(20) · DROP_LATENCY(45)
 #   t0 + DROP_AT초에 toxiproxy 지연을 LATENCY → DROP_LATENCY로 올리고 DROP_FOR초 뒤 되돌린다(API 호출 전후 시각 · 읽어 본 값을 events에 남김).
-# 순서: 스택(DB 볼륨째 새로) → 로그인 → 지연 · 실측 왕복 → 예열(다른 행사) → 본 회차(샘플러 셋) → 앱 로그 · 정합성 → (B) 하락 지연 실측 → 내림 → flow-report.py
+# 순서: 스택(DB 볼륨째 새로) → 로그인 → 지연 · 실측 왕복 → 예열(다른 행사) → 본 회차(샘플러 셋) → 앱 로그 · 정합성 → (B) 하락 지연 실측 → flow-report.py → 내림(KEEP_STACK이 비면)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -53,6 +53,7 @@ esac
 unset STEPS STEP_SECONDS WINDOW_SECONDS RATES HOLD RAMP GAP GATHERING_IDS ACCOUNTS PRE_VUS MAX_VUS SESSIONS_FILE MODE RUN_ID LABEL
 
 "${compose[@]}" --profile tools --profile tracing down -v > /dev/null 2>&1 || true
+. loadtest/scripts/lib-cleanup.sh
 VARIANT=flow "${compose[@]}" up -d --build > /dev/null 2>&1
 for _ in $(seq 1 90); do
   ok=0
@@ -85,15 +86,16 @@ SESSIONS_FILE="$sessions" RATES="${WARMUP_RATE:-10}" HOLD="${WARMUP_HOLD:-30s}" 
 gathering=$(loadtest/scripts/create-gatherings.sh 1 "$label")
 echo "$gathering" > "$R/$label.gathering"
 window=$((duration + 90))
+rm -f "$R/$label.409.log" # k6는 이어 쓰므로 같은 라벨의 이전 t0가 남지 않게 지운다
 loadtest/scripts/sample-pg.sh "$R/$label-pg.csv" "$window" &
 spg=$!
 loadtest/scripts/sample-hikari.sh "$R/$label-hikari.csv" "$window" &
 shk=$!
 loadtest/scripts/sample-docker.sh "$R/$label-docker.csv" "$window" &
 sdk=$!
-(SESSIONS_FILE="$sessions" STEPS="$steps" STEP_SECONDS="${step_seconds}s" WINDOW_SECONDS="${window_seconds}s" \
+SESSIONS_FILE="$sessions" STEPS="$steps" STEP_SECONDS="${step_seconds}s" WINDOW_SECONDS="${window_seconds}s" \
   REQ_TIMEOUT="$req_timeout" GAP=10s GATHERING_IDS="$gathering" RUN_ID="$label" K6_CSV_TIME_FORMAT=unix_milli \
-  loadtest/scripts/run-k6.sh --out "csv=/results/$label.samples.csv.gz" > "$R/$label-k6.txt" 2>&1 || true) &
+  loadtest/scripts/run-k6.sh --out "csv=/results/$label.samples.csv.gz" > "$R/$label-k6.txt" 2>&1 &
 k6=$!
 
 if [ "$scene" = "B" ]; then
@@ -101,8 +103,13 @@ if [ "$scene" = "B" ]; then
   for _ in $(seq 1 600); do
     t0=$( { grep -o 'ladder_start t0=[0-9]*' "$R/$label.409.log" 2> /dev/null || true; } | head -1 | cut -d= -f2)
     [ -n "$t0" ] && break
+    kill -0 "$k6" 2> /dev/null || break
     sleep 0.5
   done
+  if [ -z "$t0" ]; then
+    echo "[$label] 시작 신호(ladder_start)를 받지 못해 지연을 바꾸지 않고 끝냅니다 · $R/$label-k6.txt" >&2
+    exit 1
+  fi
   events="$R/$label-events.txt"
   echo "t0_ms=$t0" > "$events"
   echo "latency_before=$(toxic_latency)" >> "$events"
@@ -155,9 +162,5 @@ if [ "$scene" = "B" ]; then
   set_latency "$latency" || true
 fi
 
-if [ -z "${KEEP_STACK:-}" ]; then
-  loadtest/scripts/latency.sh 0 > /dev/null 2>&1 || true
-  "${compose[@]}" --profile tools --profile tracing down -v > /dev/null 2>&1 || true
-fi
-
 python3 -I loadtest/scripts/flow-report.py "$R" "$label" | tee "$R/$label-report.md"
+finished=1

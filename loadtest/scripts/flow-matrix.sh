@@ -9,6 +9,7 @@
 # 결과 라벨: <접두어><장면>-<변형> (예: flowA-conc) · 표는 loadtest/results/<라벨>-report.md
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+mkdir -p loadtest/results
 
 prefix="${1:-flow}"
 scenes="${2:-A,B}"

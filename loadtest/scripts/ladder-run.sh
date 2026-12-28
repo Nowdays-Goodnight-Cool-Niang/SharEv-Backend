@@ -22,6 +22,7 @@ compose=(docker compose -f compose.loadtest.yaml)
 total=$(echo "$steps" | tr ',' '\n' | awk -v t="$step_seconds" '{s += $1 * t} END {print s}')
 
 "${compose[@]}" --profile tools --profile tracing down -v > /dev/null 2>&1 || true
+. loadtest/scripts/lib-cleanup.sh
 VARIANT="$variant" "${compose[@]}" up -d --build > /dev/null 2>&1
 for _ in $(seq 1 90); do
   ok=0
@@ -49,6 +50,7 @@ grep -E '^stage_1 rate' "$R/$label-warmup.txt" | sed "s/^/[$label] warmup /"
 gathering=$(loadtest/scripts/create-gatherings.sh 1 "$label")
 echo "$gathering" > "$R/$label.gathering"
 window=$((step_seconds * $(echo "$steps" | tr ',' '\n' | wc -l) + 60))
+rm -f "$R/$label.409.log" # k6는 이어 쓰므로 같은 라벨의 이전 t0가 남지 않게 지운다
 loadtest/scripts/sample-pg.sh "$R/$label-pg.csv" "$window" &
 spg=$!
 loadtest/scripts/sample-hikari.sh "$R/$label-hikari.csv" "$window" &
@@ -78,9 +80,5 @@ wait "$spg" "$shk" "$sdk" 2> /dev/null || true
 loadtest/scripts/integrity.sh "$gathering" "$R/$label.409.log" > "$R/$label-integrity.txt" 2>&1 || true
 rm -f "$R/$label-login.sessions.json"
 
-if [ -z "${KEEP_STACK:-}" ]; then
-  loadtest/scripts/latency.sh 0 > /dev/null 2>&1 || true
-  "${compose[@]}" --profile tools --profile tracing down -v > /dev/null 2>&1 || true
-fi
-
 python3 -I loadtest/scripts/ladder-report.py "$R" "$label" | tee "$R/$label-report.md"
+finished=1

@@ -6,7 +6,12 @@ set -euo pipefail
 ms="${1:?지연(ms)을 넘겨 주세요: 0 | 5 | 20 ...}"
 api="${TOXIPROXY_API:-http://127.0.0.1:8474}"
 
-curl -fsS -o /dev/null -X DELETE "${api}/proxies/postgres/toxics/latency" 2>/dev/null || true
+# 404 = 걸린 지연이 없음(정상). 프록시 자체가 없는 404는 마지막 조회에서 걸린다.
+code="$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE "${api}/proxies/postgres/toxics/latency")"
+case "$code" in
+  2?? | 404) ;;
+  *) echo "지연을 풀지 못했습니다: HTTP $code" >&2; exit 1 ;;
+esac
 
 if [ "$ms" -gt 0 ]; then
   curl -fsS -o /dev/null -X POST "${api}/proxies/postgres/toxics" \
@@ -14,4 +19,5 @@ if [ "$ms" -gt 0 ]; then
     -d "{\"name\":\"latency\",\"type\":\"latency\",\"stream\":\"downstream\",\"attributes\":{\"latency\":${ms},\"jitter\":0}}"
 fi
 
-echo "toxics: $(curl -fsS "${api}/proxies/postgres/toxics")"
+toxics="$(curl -fsS "${api}/proxies/postgres/toxics")"
+echo "toxics: $toxics"

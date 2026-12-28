@@ -21,7 +21,7 @@ k6 ──▶ app1 · app2 · app3 ──▶ toxiproxy(지연 주입) ──▶ p
 | 계단 회차 | `scripts/ladder-run.sh`(한 행사에 도착률 계단 · 회차 하나 전 과정) · `scripts/ladder-report.py`(계단별 표) |
 | 실패 시험 | `scripts/failure-run.sh`(일정한 부하에서 앱 하나 kill / restart) · `scripts/block-report.py`(잃은 번호 · 겹침 · 실패 요청) |
 | 유량 제어 | `scripts/flow-matrix.sh`(변형 4개 x 장면 2개) · `scripts/flow-run.sh`(회차 하나 · 장면 A 계단 / B 용량 하락) · `scripts/flow-report.py`(계단 · 5초 창별 표) |
-| 보조 | `scripts/create-gatherings.sh` · `scripts/sample-pg.sh` · `scripts/sample-hikari.sh` · `scripts/sample-docker.sh` · `scripts/measure-rtt.sh` · `scripts/integrity.sh` · `scripts/latency.sh` · `scripts/fetch-otel-agent.sh` |
+| 보조 | `scripts/create-gatherings.sh` · `scripts/sample-pg.sh` · `scripts/sample-hikari.sh` · `scripts/sample-docker.sh` · `scripts/measure-rtt.sh` · `scripts/integrity.sh` · `scripts/latency.sh` · `scripts/fetch-otel-agent.sh` · `scripts/lib-cleanup.sh`(회차 스크립트가 끝날 때의 정리) |
 | 결과 | `results/`(요약 JSON · 409 로그 · 샘플러 CSV) · `build/` · `tools/`와 함께 git에 올리지 않음 |
 
 명령은 모두 리포 루트에서 실행한다. zsh에서 `GID`는 예약 변수(그룹 id)이므로 행사 id 변수 이름으로 쓰지 않는다.
@@ -59,7 +59,7 @@ loadtest/scripts/integrity.sh "$GATHERINGS" "$(ls -t loadtest/results/baseline-*
 docker compose -f compose.loadtest.yaml down -v
 ```
 
-짧은 스모크(초당 10 · 10초 · 100건 · 로그인 200개만):
+짧은 스모크(초당 10 · 10초 · 100건 · 로그인 200개만). 위 1 · 2단계로 빌드하고 스택을 띄운 상태에서 실행한다:
 
 ```bash
 GATHERING=$(loadtest/scripts/create-gatherings.sh 1 smoke)
@@ -90,12 +90,13 @@ loadtest/scripts/ladder-run.sh after 5 100,150,200,250 ladder-after-5ms
 ## 실패 시험(구간 임대의 잃은 번호 · 겹침)
 
 ```bash
+loadtest/scripts/build-variant.sh range    # range.jar(먼저 한 번)
 RANGE_SIZE=100 loadtest/scripts/failure-run.sh range 0 60 120 kill app2 40 fail-kill-range100        # 40초에 SIGKILL · 10초 뒤 다시 띄움
 RANGE_SIZE=100 loadtest/scripts/failure-run.sh range 0 60 120 restart app2 40 fail-restart-range100  # 40초에 정상 재시작
 ```
 
 - 행사 하나에 일정한 도착률로 가입을 보내다가, 시작 t0 뒤 지정한 초에 대상 앱을 죽이거나 재시작한다. 사건 시각은 `<라벨>-events.txt`에 남는다.
-- `block-report.py`는 카드를 앱 인스턴스별로 나눈다. 가입을 보낸 앱은 k6 규칙(계정 id % 3)으로 정하고, 죽기 전과 뒤는 카드 저장 시각으로 가른다.
+- `block-report.py`는 카드를 앱 인스턴스별로 나눈다. 가입을 보낸 앱은 k6 규칙((계정 id − 시작 계정 + 1) % 앱 수)으로 정하고, 죽기 전과 뒤는 카드 저장 시각으로 가른다.
 - 그다음 N개 블록마다 몇 개를 썼는지 센다. 이렇게 해서 사건으로 잃은 번호, 끝 꼬리, 그 밖의 빈 번호, 두 인스턴스가 함께 쓴 블록(겹침), 진행 중이던 요청과 내려간 동안의 실패를 셈한다.
 
 ## 빌드 변형
@@ -145,7 +146,7 @@ RANGE_SIZE=100 loadtest/scripts/failure-run.sh range 0 60 120 restart app2 40 fa
 | `STEPS` · `STEP_SECONDS` | (없음) · `10s` | 계단 모드: 행사 하나(`GATHERING_IDS` 하나)에 도착률 계단 · 요청마다 `step` 태그 |
 | `WINDOW_SECONDS` | `0s` | 계단 모드에서 요청마다 시작 시각 기준 시간창 태그(`win`)를 붙인다 · 계단 하나를 5초 창으로 나눠 볼 때(장면 B) |
 | `REQ_TIMEOUT` | `60s` | 가입 요청 시간 제한(k6 시간 초과 = status 0 · error_code 1050) |
-| `MODE` · `SESSIONS_FILE` | `join` · (없음) | `MODE=login`이면 로그인만 하고 `<RUN_ID>.sessions.json`을 남긴다 · 가입 회차는 `SESSIONS_FILE=/results/…`로 읽는다(SharedArray) |
+| `MODE` · `SESSIONS_FILE` | `join` · (없음) | `MODE=login`이면 로그인만 하고 `<RUN_ID>.sessions.json`을 남긴다 · 가입 회차는 `SESSIONS_FILE=/results/…`로 읽는다(SharedArray · 로그인 때와 `ACCOUNT_ID_START`가 다르면 실행을 거부) |
 
 - 처리량 정의: 단계마다 `dropped_iterations` 0 · 가입 실패 0 · p99 < X를 모두 지킨 최대 도착률. 단계별 판정은 요약의 `[ok]` / `[FAIL]`과 JSON의 `thresholds`로 본다. k6 종료 코드 99는 기준을 하나라도 못 지켰다는 뜻이다(결과 파일은 남는다).
 - 결과 `loadtest/results/<RUN_ID>.json`의 `meta`에는 변형 · 빌드 · 풀 크기 · DB 지연 · 앱 CPU · 계측 상태 · 단계(도착률 · 행사 · 유지 시간)가 들어간다. 이 값은 `run-k6.sh`가 app1 컨테이너와 toxiproxy에서 읽는다.

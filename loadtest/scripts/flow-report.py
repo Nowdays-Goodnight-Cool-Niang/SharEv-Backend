@@ -8,7 +8,7 @@
 
 묶음(행)
 - 장면 A(meta.windowSeconds = 0): 계단 하나 = 행 하나. 요청은 k6 step 태그(시작 시각 기준)로 묶는다.
-- 장면 B(meta.windowSeconds > 0): 시작 뒤 W초 창 하나 = 행 하나. 요청은 k6 win 태그(시작 시각 기준)로 묶는다.
+- 장면 B(meta.windowSeconds > 0): 시작 뒤 W초 창 하나 = 행 하나(나누어떨어지지 않으면 마지막 창은 남은 길이). 요청은 k6 win 태그(시작 시각 기준)로 묶는다.
 - 성공 완료/초 · dropped · Hikari · 앱 로그 연결 시간초과 = 그 시간창(t0 + i*W ~ t0 + (i+1)*W)에 '일어난' 것.
 열
 - 보냄 = 그 묶음에서 시작한 가입 요청 · 성공 = 201 · 거절 = 429(유량 제어) · 기타 오류 = 409 + 그 밖의 4xx + 5xx + 연결 오류
@@ -65,14 +65,16 @@ steps, T = ladder["steps"], ladder["stepSeconds"]
 W = meta.get("windowSeconds") or 0
 p99_limit = meta["p99Ms"]
 scene = "B" if W else "A"
+total = T * len(steps)
 if scene == "A":
     G, n, tag = T, len(steps), "step"
     names = [f"{i} · {r}/s" for i, r in enumerate(steps)]
     rates = list(steps)
 else:
-    G, n, tag = W, int(T * len(steps) // W), "win"
-    names = [f"{i * W}-{(i + 1) * W}s" for i in range(n)]
+    G, n, tag = W, math.ceil(total / W), "win"
+    names = [f"{i * W}-{min((i + 1) * W, total)}s" for i in range(n)]
     rates = [steps[0]] * n
+lengths = [min(G, total - i * G) for i in range(n)]
 
 t0 = None
 for line in open(path(".409.log"), errors="replace"):
@@ -85,7 +87,7 @@ for line in open(path(".409.log"), errors="replace"):
 def window(ts_ms):
     """시간창 번호(0..n-1) · 앞이면 -1 · 뒤면 n."""
     i = math.floor((ts_ms - t0) / (G * 1000))
-    return -1 if i < 0 else (n if i >= n else i)
+    return -1 if i < 0 else (n if ts_ms - t0 >= total * 1000 else i)
 
 
 S = [dict(name=names[i], rate=rates[i], sent=0, ok=0, rej=0, c409=0, c4xx=0, c5xx=0, k6_timeout=0, conn_error=0,
@@ -155,7 +157,7 @@ for line in open(path("-applog.txt"), errors="replace"):
             S[w]["conn_timeout_log"] += 1
 
 rows = []
-for s in S:
+for s, length in zip(S, lengths):
     errors = s["c409"] + s["c4xx"] + s["c5xx"] + s["conn_error"] + s["other"]
     ok_p = {q: percentile(s["ok_d"], v) for q, v in (("p50", 0.5), ("p95", 0.95), ("p99", 0.99))}
     rej_p99 = percentile(s["rej_d"], 0.99)
@@ -170,7 +172,7 @@ for s in S:
         other_errors=errors, c409=s["c409"], c4xx=s["c4xx"], c5xx=s["c5xx"], conn_error=s["conn_error"], other=s["other"],
         k6_timeout=s["k6_timeout"], dropped=s["dropped"], vus_max=s["vus_max"],
         ok_p50=ok_p["p50"], ok_p95=ok_p["p95"], ok_p99=ok_p["p99"], rejected_p99=rej_p99, all_p99=all_p99,
-        ok_completed_per_s=round(s["ok_completed"] / G, 1), success_rate=round(success_rate, 4),
+        ok_completed_per_s=round(s["ok_completed"] / length, 1), success_rate=round(success_rate, 4),
         hikari={k: s["hikari"][k] for k in sorted(s["hikari"])}, conn_timeout_log=s["conn_timeout_log"],
         new_pass=new_pass, old_pass=old_pass,
     ))

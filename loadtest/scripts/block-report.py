@@ -6,7 +6,7 @@
         <라벨>.json(k6 요약 · N · 앱 주소) · <라벨>.samples.csv.gz(요청별 표본)
 
 정의
-- 카드를 처리한 앱 = k6 규칙(계정 id % 앱 수 → BASE_URLS 순서) · 사건 대상 앱은 새 인스턴스를 띄운 시각(start_ms) 전 저장 = 옛 인스턴스, 뒤 = 새 인스턴스
+- 카드를 처리한 앱 = k6 규칙((계정 id - 시작 계정 + 1) % 앱 수 → BASE_URLS 순서) · 사건 대상 앱은 새 인스턴스를 띄운 시각(start_ms) 전 저장 = 옛 인스턴스, 뒤 = 새 인스턴스
   (사건 시각 event_ms는 명령 직전에 찍으므로 실제로 죽기까지 옛 인스턴스가 조금 더 저장할 수 있다 · 새 인스턴스는 start_ms 전에 저장할 수 없다)
 - 구간(블록) = 순번 // N(모든 받아 오기가 N개이고 0부터 정렬됨) · 블록마다 그 블록을 쓴 인스턴스는 하나여야 한다(겹침 검사)
 - 잃은 번호(사건) = 옛 인스턴스 블록에서 쓰지 않은 번호 · 끝 꼬리 = 살아 있는 인스턴스 마지막 블록에서 쓰지 않은 번호
@@ -28,6 +28,7 @@ split_ms = int(events.get("start_ms", event_ms))
 summary = json.load(open(path(".json")))
 meta = summary["meta"]
 N = int(meta.get("rangeSize") or 1)
+ACCOUNT_ID_START = int(meta.get("accountIdStart") or 1)
 apps = [u.split("//")[1].split(":")[0] for u in meta["baseUrls"]]
 
 last, cards = None, []
@@ -39,18 +40,16 @@ for kind, a, b in csv.reader(open(path("-cards.csv"))):
 saved_at = {int(o): int(t) for o, t in csv.reader(open(path("-cards-time.csv")))}
 
 def instance(order, account):
-    app = apps[account % len(apps)]
+    app = apps[(account - ACCOUNT_ID_START + 1) % len(apps)]
     if app != target:
         return app
     return f"{app}(옛)" if saved_at[order] < split_ms else f"{app}(새)"
 
-blocks = defaultdict(lambda: {"used": 0, "instances": set(), "first_saved": None})
+blocks = defaultdict(lambda: {"used": 0, "instances": set()})
 for order, account in cards:
     b = blocks[order // N]
     b["used"] += 1
     b["instances"].add(instance(order, account))
-    t = saved_at[order]
-    b["first_saved"] = t if b["first_saved"] is None else min(b["first_saved"], t)
 
 issued = last + 1
 fetched_blocks = -(-issued // N)
@@ -62,7 +61,7 @@ for k, b in blocks.items():
 
 lost_event, tails, other_unused = 0, {}, 0
 for inst, ks in per_instance.items():
-    ks.sort(key=lambda k: blocks[k]["first_saved"])
+    ks.sort()  # 한 인스턴스가 받는 블록 번호는 늘 커진다(저장 순서는 뒤바뀔 수 있음) → 끝 = 가장 높은 번호
     unused = [min(N, issued - k * N) - blocks[k]["used"] for k in ks]
     if inst.endswith("(옛)"):
         lost_event += sum(unused)
