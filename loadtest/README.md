@@ -85,7 +85,7 @@ loadtest/scripts/ladder-run.sh after 5 100,150,200,250 ladder-after-5ms
 - 요청 시간 제한은 `REQ_TIMEOUT`(기본 10s)이다. VU는 `MAX_VUS`(기본 가장 높은 계단 x 1.5)를 처음부터 다 만들어 둔다(`PRE_VUS`).
 - 계단별 표의 정의는 `ladder-report.py` 첫머리에 있다. 성공률은 성공 / (보냄 + dropped)이다. 지연은 그 계단에서 시작한 요청 기준이다. 성공 완료/초 · dropped · 샘플러 값은 계단 시간창 기준이다. 판정은 성공률 >= 99% 이고 p99 <= `P99_MS`(기본 1000)이다.
 - dropped 원인: 그 시간창 VU 최대가 `MAX_VUS`에 닿았으면 'VU 소진(응답 지연)'이고, 아니면 'VU 여유 있음(k6 쪽)'이다.
-- 결과 파일: `<라벨>.json`(k6 요약) · `<라벨>.samples.csv.gz`(요청별 표본) · `<라벨>.409.log`(콘솔 · t0 · 409 계정) · `<라벨>-{pg,hikari,docker}.csv` · `<라벨>-applog.txt` · `<라벨>-integrity.txt` · `<라벨>-rtt.txt` · `<라벨>-report.{md,json}`.
+- 결과 파일: `<라벨>.json`(k6 요약) · `<라벨>.samples.csv.gz`(요청별 표본) · `<라벨>.409.log`(콘솔 · t0 · 409 계정) · `<라벨>-{pg,hikari,docker}.csv` · `<라벨>-applog.txt` · `<라벨>-integrity.txt` · `<라벨>-rtt.txt` · `<라벨>-drain.txt`(회차 끝에 앱 풀이 비었는지 · 못 비웠으면 보고서에 '미확인'으로 표시) · `<라벨>-report.{md,json}`.
 
 ## 실패 시험(구간 임대의 잃은 번호 · 겹침)
 

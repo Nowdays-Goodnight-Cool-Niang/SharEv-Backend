@@ -128,6 +128,7 @@ fi
 
 wait "$k6" || true
 # 서버에 남은 요청(클라이언트가 시간 초과로 버린 것 포함)이 다 끝날 때까지 기다린다(최대 60초 · 앱 풀 active+pending = 0).
+drained=0
 for _ in $(seq 1 60); do
   busy=0
   unknown=0 # 조회에 실패한 앱이 있으면 비었다고 보지 않고 다시 묻는다
@@ -140,9 +141,10 @@ for _ in $(seq 1 60); do
       fi
     done
   done
-  [ "$busy" = "0" ] && [ "$unknown" = "0" ] && break
+  [ "$busy" = "0" ] && [ "$unknown" = "0" ] && drained=1 && break
   sleep 1
 done
+echo "drained=$drained busy=$busy unknown=$unknown" > "$R/$label-drain.txt" # 보고서가 읽어 미확인 회차를 밝힌다
 kill "$spg" "$shk" "$sdk" 2> /dev/null || true
 wait "$spg" "$shk" "$sdk" 2> /dev/null || true
 

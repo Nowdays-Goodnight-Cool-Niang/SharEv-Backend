@@ -3,7 +3,7 @@
     python3 -I loadtest/scripts/ladder-report.py loadtest/results <라벨>
 
 읽는 것: <라벨>.json(k6 요약 · meta.ladder) · <라벨>.samples.csv.gz(k6 요청별 표본) · <라벨>.409.log(t0 · 409 계정)
-        <라벨>-pg.csv · -hikari.csv · -docker.csv · -applog.txt · -integrity.txt · -rtt.txt
+        <라벨>-pg.csv · -hikari.csv · -docker.csv · -applog.txt · -integrity.txt · -rtt.txt · -drain.txt
 쓰는 것: 표준 출력(마크다운) · <라벨>-report.json(계단별 수치 전체)
 
 계단별 정의
@@ -17,6 +17,7 @@ import csv
 import gzip
 import json
 import math
+import os
 import re
 import sys
 from datetime import datetime, timezone
@@ -170,11 +171,16 @@ for i, s in enumerate(S):
 
 integrity = open(path("-integrity.txt")).read()
 rtt = open(path("-rtt.txt")).read().strip()
+drain = dict(kv.split("=", 1) for kv in (open(path("-drain.txt")).read() if os.path.exists(path("-drain.txt")) else "").split())
+drain_line = "연결 비움(앱 풀 active+pending = 0): " + (
+    "기록 없음" if not drain else "확인" if drain["drained"] == "1" else
+    f"**미확인** · 마지막 busy {drain['busy']} · unknown {drain['unknown']}(1 = 조회 실패 있음) · 남은 요청이 있을 수 있어 확정된 측정값이 아니다")
 fmt = lambda v: "-" if v is None else f"{v:.0f}" if v >= 100 else f"{v:.1f}"
 
 out = [f"## {LABEL}", "",
        f"변형 {meta['variant']} · N {meta.get('rangeSize')} · DB 지연 {meta['dbLatencyMs']}ms · 실측 {rtt} · 풀 {meta['poolSize']} · 앱 CPU {meta['appCpus']} · "
-       f"계단 {T}s · 요청 제한 {meta['reqTimeout']} · VU {ladder['preAllocatedVUs']}/{max_vus} · 빌드 {meta['build']}", "",
+       f"계단 {T}s · 요청 제한 {meta['reqTimeout']} · VU {ladder['preAllocatedVUs']}/{max_vus} · 빌드 {meta['build']}",
+       drain_line, "",
        "| 계단 | 도착률 | 계획 | 보냄 | 성공률 | 성공 완료/초 | p50 | p95 | p99 (ms) | 409 | 5xx | k6 시간초과 | 연결오류 | dropped(원인) | VU 최대 | 앱 로그 연결대기 시간초과 | Hikari active/pending 최대(8081·8082·8083) | 카운터 잠금 대기 최대/평균 | Lock 대기 전체 최대 | pg active 최대 | CPU% 최대 k6/pg/앱/toxiproxy | 판정 |",
        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
 for r in rows:
@@ -190,5 +196,5 @@ out += ["", f"한계(성공률 >= 99% · p99 <= {p99_limit}ms를 지킨 가장 �
 print("\n".join(out))
 
 json.dump(dict(label=LABEL, meta=meta, rtt=rtt, t0=t0, steps=rows, limit=limit, first_fail=first_fail,
-               ok_completed_after_last_step=after["ok_completed"], integrity=integrity),
+               ok_completed_after_last_step=after["ok_completed"], integrity=integrity, drain=drain),
           open(path("-report.json"), "w"), ensure_ascii=False, indent=2)

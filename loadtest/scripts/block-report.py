@@ -3,7 +3,7 @@
     python3 -I loadtest/scripts/block-report.py loadtest/results <라벨>
 
 읽는 것: <라벨>-events.txt(t0 · 사건 시각) · <라벨>-cards.csv(카운터 마지막 번호 · 카드 순번 · 계정) · <라벨>-cards-time.csv(카드 저장 시각)
-        <라벨>.json(k6 요약 · N · 앱 주소) · <라벨>.samples.csv.gz(요청별 표본)
+        <라벨>.json(k6 요약 · N · 앱 주소) · <라벨>.samples.csv.gz(요청별 표본) · <라벨>-drain.txt(연결 비움 확인)
 
 정의
 - 카드를 처리한 앱 = k6 규칙((계정 id - 시작 계정 + 1) % 앱 수 → BASE_URLS 순서) · 사건 대상 앱은 새 인스턴스를 띄운 시각(start_ms) 전 저장 = 옛 인스턴스, 뒤 = 새 인스턴스
@@ -16,6 +16,7 @@
 import csv
 import gzip
 import json
+import os
 import sys
 from collections import defaultdict
 
@@ -84,12 +85,17 @@ with gzip.open(path(".samples.csv.gz"), "rt", newline="") as f:
         elif start >= event_ms:
             downtime[key] += 1
 
+drain = dict(kv.split("=", 1) for kv in (open(path("-drain.txt")).read() if os.path.exists(path("-drain.txt")) else "").split())
+drain_line = "연결 비움(앱 풀 active+pending = 0): " + (
+    "기록 없음" if not drain else "확인" if drain["drained"] == "1" else
+    f"**미확인** · 마지막 busy {drain['busy']} · unknown {drain['unknown']}(1 = 조회 실패 있음) · 남은 요청이 있을 수 있어 확정된 측정값이 아니다")
 unused_total = issued - len(cards)
 out = [
     f"## {LABEL}",
     "",
     f"변형 {meta['variant']} · N {N} · 사건 {events['action']} {target} · t0+{(event_ms - int(events['t0_ms'])) / 1000:.1f}s · "
     f"다시 뜨기까지 {(int(events.get('up_ms', event_ms)) - event_ms) / 1000:.1f}s",
+    drain_line,
     "",
     "| 항목 | 값 |",
     "|---|---|",

@@ -92,6 +92,7 @@ wait_up "$(port_of "$target")" && echo "up_ms=$(now_ms)" >> "$events"
 cat "$events" | tr '\n' ' '; echo
 
 wait "$k6" || true
+drained=0
 for _ in $(seq 1 60); do
   busy=0
   unknown=0 # 조회에 실패한 앱이 있으면 비었다고 보지 않고 다시 묻는다
@@ -104,9 +105,10 @@ for _ in $(seq 1 60); do
       fi
     done
   done
-  [ "$busy" = "0" ] && [ "$unknown" = "0" ] && break
+  [ "$busy" = "0" ] && [ "$unknown" = "0" ] && drained=1 && break
   sleep 1
 done
+echo "drained=$drained busy=$busy unknown=$unknown" > "$R/$label-drain.txt" # 보고서가 읽어 미확인 회차를 밝힌다
 kill "$spg" "$shk" "$sdk" 2> /dev/null || true
 wait "$spg" "$shk" "$sdk" 2> /dev/null || true
 

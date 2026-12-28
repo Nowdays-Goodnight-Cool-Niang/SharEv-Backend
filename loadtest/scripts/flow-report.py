@@ -3,7 +3,7 @@
     python3 -I loadtest/scripts/flow-report.py loadtest/results <라벨>
 
 읽는 것: <라벨>.json(k6 요약 · meta) · <라벨>.samples.csv.gz(요청별 표본) · <라벨>.409.log(t0)
-        <라벨>-hikari.csv · -applog.txt · -integrity.txt · -rtt.txt · -setup.txt · (B) -events.txt · -rtt-drop.txt
+        <라벨>-hikari.csv · -applog.txt · -integrity.txt · -rtt.txt · -setup.txt · -drain.txt · (B) -events.txt · -rtt-drop.txt
 쓰는 것: 표준 출력(마크다운) · <라벨>-report.json
 
 묶음(행)
@@ -65,7 +65,6 @@ steps, T = ladder["steps"], ladder["stepSeconds"]
 W = meta.get("windowSeconds") or 0
 p99_limit = meta["p99Ms"]
 scene = "B" if W else "A"
-# 창 계산은 정수 ms로 한다(21 / 0.7 같은 부동소수점 오차로 길이 0인 마지막 창이 생기지 않게)
 total_ms = round(T * 1000) * len(steps)
 if scene == "A":
     G, n, tag = T, len(steps), "step"
@@ -74,8 +73,8 @@ if scene == "A":
     rates = list(steps)
 else:
     G, tag = W, "win"
-    G_ms = round(W * 1000)
-    n = -(-total_ms // G_ms)
+    G_ms = W * 1000  # 반올림하지 않는다: k6 win 태그 = floor(경과 ms / (W * 1000))와 경계가 같아야 한다
+    n = math.floor((total_ms - 1) / G_ms) + 1  # 마지막 ms가 든 창까지(올림과 같고, 오차로 길이 0인 창이 생기지 않는다)
     names = [f"{i * G_ms / 1000:g}-{min((i + 1) * G_ms, total_ms) / 1000:g}s" for i in range(n)]
     rates = [steps[0]] * n
 lengths = [min(G_ms, total_ms - i * G_ms) / 1000 for i in range(n)]
@@ -91,7 +90,7 @@ for line in open(path(".409.log"), errors="replace"):
 def window(ts_ms):
     """시간창 번호(0..n-1) · 앞이면 -1 · 뒤면 n."""
     i = math.floor((ts_ms - t0) / G_ms)
-    return -1 if i < 0 else (n if ts_ms - t0 >= total_ms else i)
+    return -1 if i < 0 else (n if i >= n or ts_ms - t0 >= total_ms else i)
 
 
 S = [dict(name=names[i], rate=rates[i], sent=0, ok=0, rej=0, c409=0, c4xx=0, c5xx=0, k6_timeout=0, conn_error=0,
@@ -185,6 +184,10 @@ fmt = lambda v: "-" if v is None else f"{v:.0f}" if v >= 100 else f"{v:.1f}"
 setup = read("-setup.txt").strip().splitlines()
 flow_lines = sorted(set(l for l in setup if l.startswith("join flow limiter")))
 events = dict(l.strip().split("=", 1) for l in read("-events.txt").splitlines() if "=" in l)
+drain = dict(kv.split("=", 1) for kv in read("-drain.txt").split())
+drain_line = "연결 비움(앱 풀 active+pending = 0): " + (
+    "기록 없음" if not drain else "확인" if drain["drained"] == "1" else
+    f"**미확인** · 마지막 busy {drain['busy']} · unknown {drain['unknown']}(1 = 조회 실패 있음) · 남은 요청이 있을 수 있어 확정된 측정값이 아니다")
 timeout_values = " · ".join(l.strip() for l in read("-conn-timeout-values.txt").splitlines()) or "-"
 
 out = [f"## {LABEL} (장면 {scene})", "",
@@ -193,7 +196,8 @@ out = [f"## {LABEL} (장면 {scene})", "",
        f"{'계단' if scene == 'A' else '창'} {G}s · 요청 제한 {meta['reqTimeout']} · VU {ladder['preAllocatedVUs']}/{ladder['maxVUs']}",
        f"빌드 {meta['build']}",
        f"앱 기동 로그: {' | '.join(flow_lines) or '-'}",
-       f"앱 로그 연결 시간초과 값: {timeout_values}"]
+       f"앱 로그 연결 시간초과 값: {timeout_values}",
+       drain_line]
 if scene == "B" and events:
     t0e = int(events["t0_ms"])
     rel = lambda k: f"{(int(events[k]) - t0e) / 1000:.2f}s" if k in events else "-"
@@ -220,5 +224,5 @@ print("\n".join(out))
 
 json.dump(dict(label=LABEL, scene=scene, meta=meta, t0=t0, group_seconds=G, rows=rows, totals=tot,
                ok_completed_after_last=after["ok_completed"], conn_timeout_log_total=conn_timeout_total,
-               events=events, setup=setup, integrity=read("-integrity.txt")),
+               events=events, setup=setup, drain=drain, integrity=read("-integrity.txt")),
           open(path("-report.json"), "w"), ensure_ascii=False, indent=2)
