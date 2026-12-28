@@ -63,13 +63,17 @@ SESSIONS_FILE="$sessions" STEPS="$steps" STEP_SECONDS="${step_seconds}s" REQ_TIM
 # 서버에 남은 요청(클라이언트가 시간 초과로 버린 것 포함)이 다 끝날 때까지 기다린다(최대 60초 · 앱 풀 active+pending = 0).
 for _ in $(seq 1 60); do
   busy=0
+  unknown=0 # 조회에 실패한 앱이 있으면 비었다고 보지 않고 다시 묻는다
   for p in 8081 8082 8083; do
     for m in active pending; do
-      v=$(curl -fsS -m 1 "localhost:$p/actuator/metrics/hikaricp.connections.$m" 2> /dev/null | grep -o '"value":[0-9.]*' | head -1 | cut -d: -f2)
-      busy=$(awk -v a="$busy" -v b="${v:-0}" 'BEGIN {print a + b}')
+      if v=$(curl -fsS -m 1 "localhost:$p/actuator/metrics/hikaricp.connections.$m" 2> /dev/null | grep -o '"value":[0-9.]*' | head -1 | cut -d: -f2) && [ -n "$v" ]; then
+        busy=$(awk -v a="$busy" -v b="$v" 'BEGIN {print a + b}')
+      else
+        unknown=1
+      fi
     done
   done
-  [ "$busy" = "0" ] && break
+  [ "$busy" = "0" ] && [ "$unknown" = "0" ] && break
   sleep 1
 done
 kill "$spg" "$shk" "$sdk" 2> /dev/null || true

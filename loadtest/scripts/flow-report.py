@@ -65,16 +65,20 @@ steps, T = ladder["steps"], ladder["stepSeconds"]
 W = meta.get("windowSeconds") or 0
 p99_limit = meta["p99Ms"]
 scene = "B" if W else "A"
-total = T * len(steps)
+# 창 계산은 정수 ms로 한다(21 / 0.7 같은 부동소수점 오차로 길이 0인 마지막 창이 생기지 않게)
+total_ms = round(T * 1000) * len(steps)
 if scene == "A":
     G, n, tag = T, len(steps), "step"
+    G_ms = round(T * 1000)
     names = [f"{i} · {r}/s" for i, r in enumerate(steps)]
     rates = list(steps)
 else:
-    G, n, tag = W, math.ceil(total / W), "win"
-    names = [f"{i * W}-{min((i + 1) * W, total)}s" for i in range(n)]
+    G, tag = W, "win"
+    G_ms = round(W * 1000)
+    n = -(-total_ms // G_ms)
+    names = [f"{i * G_ms / 1000:g}-{min((i + 1) * G_ms, total_ms) / 1000:g}s" for i in range(n)]
     rates = [steps[0]] * n
-lengths = [min(G, total - i * G) for i in range(n)]
+lengths = [min(G_ms, total_ms - i * G_ms) / 1000 for i in range(n)]
 
 t0 = None
 for line in open(path(".409.log"), errors="replace"):
@@ -86,8 +90,8 @@ for line in open(path(".409.log"), errors="replace"):
 
 def window(ts_ms):
     """시간창 번호(0..n-1) · 앞이면 -1 · 뒤면 n."""
-    i = math.floor((ts_ms - t0) / (G * 1000))
-    return -1 if i < 0 else (n if ts_ms - t0 >= total * 1000 else i)
+    i = math.floor((ts_ms - t0) / G_ms)
+    return -1 if i < 0 else (n if ts_ms - t0 >= total_ms else i)
 
 
 S = [dict(name=names[i], rate=rates[i], sent=0, ok=0, rej=0, c409=0, c4xx=0, c5xx=0, k6_timeout=0, conn_error=0,

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# OpenTelemetry Java 에이전트를 loadtest/tools/에 받는다(git에는 올리지 않음). 이미 온전한 파일이 있으면 건너뛴다.
+# OpenTelemetry Java 에이전트를 loadtest/tools/에 받는다(git에는 올리지 않음). 요청한 버전의 온전한 파일이 이미 있으면 건너뛴다.
 #   loadtest/scripts/fetch-otel-agent.sh
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -9,8 +9,9 @@ target="loadtest/tools/opentelemetry-javaagent.jar"
 
 command -v unzip > /dev/null || { echo "unzip이 필요합니다(받은 jar 확인)" >&2; exit 1; }
 mkdir -p loadtest/tools
-if ! unzip -tqq "$target" > /dev/null 2>&1; then
-  rm -f "$target" # 깨진 파일이면 새로 받지 못해도 남기지 않는다
+unzip -tqq "$target" > /dev/null 2>&1 || rm -f "$target" # 깨진 파일은 새로 받지 못해도 남기지 않는다
+cached="$(unzip -p "$target" META-INF/MANIFEST.MF 2> /dev/null | tr -d '\r' | sed -n 's/^Implementation-Version: //p' || true)"
+if [ "$cached" != "$version" ]; then
   tmp="$target.tmp.$$"
   trap 'rm -f "$tmp"' EXIT
   curl -fsSL -o "$tmp" \

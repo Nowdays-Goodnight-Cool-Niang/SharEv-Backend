@@ -94,13 +94,17 @@ cat "$events" | tr '\n' ' '; echo
 wait "$k6" || true
 for _ in $(seq 1 60); do
   busy=0
+  unknown=0 # 조회에 실패한 앱이 있으면 비었다고 보지 않고 다시 묻는다
   for p in 8081 8082 8083; do
     for m in active pending; do
-      v=$(curl -fsS -m 1 "localhost:$p/actuator/metrics/hikaricp.connections.$m" 2> /dev/null | grep -o '"value":[0-9.]*' | head -1 | cut -d: -f2)
-      busy=$(awk -v a="$busy" -v b="${v:-0}" 'BEGIN {print a + b}')
+      if v=$(curl -fsS -m 1 "localhost:$p/actuator/metrics/hikaricp.connections.$m" 2> /dev/null | grep -o '"value":[0-9.]*' | head -1 | cut -d: -f2) && [ -n "$v" ]; then
+        busy=$(awk -v a="$busy" -v b="$v" 'BEGIN {print a + b}')
+      else
+        unknown=1
+      fi
     done
   done
-  [ "$busy" = "0" ] && break
+  [ "$busy" = "0" ] && [ "$unknown" = "0" ] && break
   sleep 1
 done
 kill "$spg" "$shk" "$sdk" 2> /dev/null || true
