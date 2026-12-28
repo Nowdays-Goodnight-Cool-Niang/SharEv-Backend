@@ -36,6 +36,7 @@ import sharev.team.domain.exception.TeamException
 import sharev.team.domain.exception.TeamExceptionCode
 import sharev.team.domain.model.TeamCertification
 import java.time.LocalDateTime
+import java.util.*
 
 class TeamConsoleControllerTest : ControllerTestSupport() {
     @Test
@@ -160,13 +161,14 @@ class TeamConsoleControllerTest : ControllerTestSupport() {
             TeamCertification.CERTIFICATED,
             listOf(
                 GatheringInfoResult(
+                    UUID.fromString("00000000-0000-0000-0000-000000000001"),
                     "Spring 밋업",
                     LocalDateTime.of(2025, 3, 20, 14, 0),
                     LocalDateTime.of(2025, 3, 20, 17, 0),
                     "서울 강남구",
                 )
             ),
-            listOf(TeamMemberInfoResult("김주호", "admin@test.com", MemberRole.ADMIN.name)),
+            listOf(TeamMemberInfoResult(1L, "김주호", "admin@test.com", MemberRole.ADMIN.name)),
         )
 
         given(mockBean<GetTeamDetailUseCase>().getTeamDetail(1L, 1L))
@@ -195,11 +197,13 @@ class TeamConsoleControllerTest : ControllerTestSupport() {
                                 fieldWithPath("certification").type(STRING)
                                     .description("팀 인증 정보(public 행사 만들 수 있는지, 없는지 유무)"),
                                 fieldWithPath("gatherings").type("ARRAY").description("행사 목록"),
+                                fieldWithPath("gatherings[].gatheringId").type(STRING).description("행사 ID"),
                                 fieldWithPath("gatherings[].title").type(STRING).description("행사 제목"),
                                 fieldWithPath("gatherings[].startAt").type(STRING).description("행사 시작일시"),
                                 fieldWithPath("gatherings[].endAt").type(STRING).description("행사 종료일시"),
                                 fieldWithPath("gatherings[].place").type(STRING).description("행사 장소").optional(),
                                 fieldWithPath("members").type("ARRAY").description("멤버 목록"),
+                                fieldWithPath("members[].memberId").type(NUMBER).description("멤버 ID"),
                                 fieldWithPath("members[].name").type(STRING).description("멤버 이름"),
                                 fieldWithPath("members[].email").type(STRING).description("멤버 이메일"),
                                 fieldWithPath("members[].role").type(STRING).description("멤버 권한"),
