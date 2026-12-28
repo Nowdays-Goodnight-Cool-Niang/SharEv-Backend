@@ -5,11 +5,13 @@ import org.springframework.data.domain.Pageable
 import org.springframework.data.jpa.repository.EntityGraph
 import org.springframework.data.jpa.repository.JpaRepository
 import org.springframework.data.jpa.repository.Query
+import org.springframework.transaction.annotation.Transactional
 import sharev.member.adapter.outbound.jpa.entity.MemberJpaEntity
 import sharev.member.domain.model.MemberRole
 import sharev.member.domain.model.MemberStatus
 import sharev.team.adapter.outbound.jpa.entity.TeamJpaEntity
 
+@Transactional(readOnly = true)
 interface MemberRepository : JpaRepository<MemberJpaEntity, Long> {
 
     fun findByTeamAndAccountId(team: TeamJpaEntity, accountId: Long): MemberJpaEntity?

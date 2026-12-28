@@ -85,10 +85,10 @@ class TeamService(
             headcount = members.size,
             certification = team.certification,
             gatherings = gatherings.map {
-                GatheringInfoResult(it.title, it.startAt, it.endAt, it.place)
+                GatheringInfoResult(it.gatheringId, it.title, it.startAt, it.endAt, it.place)
             },
             members = members.map {
-                TeamMemberInfoResult(it.name, it.email, it.role)
+                TeamMemberInfoResult(it.memberId, it.name, it.email, it.role)
             },
         )
     }

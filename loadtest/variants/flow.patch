@@ -1,0 +1,603 @@
+diff --git a/src/main/kotlin/sharev/card/adapter/inbound/web/participant/controller/CardController.kt b/src/main/kotlin/sharev/card/adapter/inbound/web/participant/controller/CardController.kt
+index cafc3ab..0954dea 100644
+--- a/src/main/kotlin/sharev/card/adapter/inbound/web/participant/controller/CardController.kt
++++ b/src/main/kotlin/sharev/card/adapter/inbound/web/participant/controller/CardController.kt
+@@ -17,6 +17,9 @@ import sharev.card.adapter.inbound.web.participant.mapper.toCommand
+ import sharev.card.adapter.inbound.web.participant.mapper.toResponse
+ import sharev.card.application.port.inbound.command.*
+ import sharev.card.application.port.inbound.usecase.*
++import sharev.card.domain.exception.CardException
++import sharev.card.domain.exception.CardExceptionCode
++import sharev.common.adapter.inbound.web.flow.FlowLimiter
+ import sharev.common.adapter.inbound.security.model.AccountPrincipal
+ import java.time.LocalDateTime
+ import java.util.*
+@@ -30,15 +33,20 @@ class CardController(
+     private val getMyCardUseCase: GetMyCardUseCase,
+     private val getMyShareCodeUseCase: GetMyShareCodeUseCase,
+     private val getAllCardsUseCase: GetAllCardsUseCase,
++    private val joinFlowLimiter: FlowLimiter,
+ ) {
+     @PostMapping
+     fun join(
+         @PathVariable gatheringId: UUID,
+         @AuthenticationPrincipal accountPrincipal: AccountPrincipal,
+     ): ResponseEntity<JoinCardResponse> {
+-        val response = joinCardUseCase.join(
+-            JoinCardCommand(gatheringId, accountPrincipal.id)
+-        ).toResponse()
++        // 유량 제어(JoinFlowConfig): 자리가 없으면 DB에 닿기 전에 바로 429. 자리는 끝날 때(예외 포함) 돌려준다.
++        val permit = joinFlowLimiter.tryAcquire() ?: throw CardException(CardExceptionCode.JOIN_BUSY)
++        val response = permit.use {
++            joinCardUseCase.join(
++                JoinCardCommand(gatheringId, accountPrincipal.id)
++            )
++        }.toResponse()
+ 
+         return ResponseEntity.status(HttpStatus.CREATED)
+             .body(response)
+diff --git a/src/main/kotlin/sharev/card/domain/exception/CardExceptionCode.kt b/src/main/kotlin/sharev/card/domain/exception/CardExceptionCode.kt
+index 6aac394..d1d1b7b 100644
+--- a/src/main/kotlin/sharev/card/domain/exception/CardExceptionCode.kt
++++ b/src/main/kotlin/sharev/card/domain/exception/CardExceptionCode.kt
+@@ -35,4 +35,8 @@ enum class CardExceptionCode(
+         ExceptionCategory.CONFLICT,
+         "행사 참여 인원이 가득 찼습니다."
+     ),
++    JOIN_BUSY(
++        ExceptionCategory.TOO_MANY_REQUESTS,
++        "참여 요청이 몰려 있습니다. 잠시 뒤 다시 시도해 주세요."
++    ),
+ }
+diff --git a/src/main/kotlin/sharev/common/adapter/inbound/web/advice/BusinessExceptionAdvice.kt b/src/main/kotlin/sharev/common/adapter/inbound/web/advice/BusinessExceptionAdvice.kt
+index b64d6db..d43c432 100644
+--- a/src/main/kotlin/sharev/common/adapter/inbound/web/advice/BusinessExceptionAdvice.kt
++++ b/src/main/kotlin/sharev/common/adapter/inbound/web/advice/BusinessExceptionAdvice.kt
+@@ -24,6 +24,7 @@ class BusinessExceptionAdvice {
+             ExceptionCategory.CONFLICT -> HttpStatus.CONFLICT
+             ExceptionCategory.FORBIDDEN -> HttpStatus.FORBIDDEN
+             ExceptionCategory.BAD_REQUEST -> HttpStatus.BAD_REQUEST
++            ExceptionCategory.TOO_MANY_REQUESTS -> HttpStatus.TOO_MANY_REQUESTS
+             ExceptionCategory.INTERNAL -> HttpStatus.INTERNAL_SERVER_ERROR
+         }
+     }
+diff --git a/src/main/kotlin/sharev/common/adapter/inbound/web/flow/FlowLimiter.kt b/src/main/kotlin/sharev/common/adapter/inbound/web/flow/FlowLimiter.kt
+new file mode 100644
+index 0000000..e834f57
+--- /dev/null
++++ b/src/main/kotlin/sharev/common/adapter/inbound/web/flow/FlowLimiter.kt
+@@ -0,0 +1,92 @@
++package sharev.common.adapter.inbound.web.flow
++
++import java.util.concurrent.Semaphore
++import java.util.concurrent.atomic.AtomicBoolean
++
++/**
++ * 유량 제어: 지금 들일 수 있으면 허가를, 없으면 null을 바로 돌려준다(기다리지 않고 안에 줄을 세우지 않는다).
++ * 서버 한 대 안에서만 센다(서버끼리 나누는 카운터 없음). 받은 허가는 일이 끝나면 닫는다(`permit.use { … }`).
++ */
++fun interface FlowLimiter {
++    fun tryAcquire(): FlowPermit?
++
++    companion object {
++        /** 끔: 언제나 들인다. */
++        val UNLIMITED = FlowLimiter { FlowPermit.NONE }
++    }
++}
++
++fun interface FlowPermit : AutoCloseable {
++    override fun close()
++
++    companion object {
++        /** 돌려줄 것이 없는 허가(끔 · 토큰 버킷). */
++        val NONE = FlowPermit { }
++    }
++}
++
++/**
++ * 동시에 처리 중인 요청을 maxConcurrent개로 묶는다. 허가는 일이 끝날 때(정상이든 예외든) 돌려준다.
++ * 처리가 느려지면 자리가 늦게 비므로 들이는 수가 저절로 준다.
++ */
++class ConcurrencyLimiter(maxConcurrent: Int) : FlowLimiter {
++    init {
++        require(maxConcurrent >= 1) { "maxConcurrent는 1 이상이어야 합니다: $maxConcurrent" }
++    }
++
++    private val semaphore = Semaphore(maxConcurrent)
++
++    /** 지금 남은 자리 수. */
++    val available: Int
++        get() = semaphore.availablePermits()
++
++    override fun tryAcquire(): FlowPermit? {
++        if (!semaphore.tryAcquire()) {
++            return null
++        }
++        // 같은 허가를 두 번 닫아도 자리는 한 번만 돌려준다.
++        val released = AtomicBoolean(false)
++        return FlowPermit {
++            if (released.compareAndSet(false, true)) {
++                semaphore.release()
++            }
++        }
++    }
++}
++
++/**
++ * 토큰 버킷: 초당 ratePerSecond개씩 차고 burst개까지 쌓인다. 요청 하나가 토큰 하나를 쓰고, 없으면 바로 거절한다.
++ * 들이는 속도만 묶는다(처리 시간과 무관 · 돌려줄 허가가 없다).
++ */
++class TokenBucketLimiter(
++    ratePerSecond: Double,
++    burst: Int,
++    private val nanoTime: () -> Long = System::nanoTime,
++) : FlowLimiter {
++    init {
++        require(ratePerSecond > 0) { "ratePerSecond는 0보다 커야 합니다: $ratePerSecond" }
++        require(burst >= 1) { "burst는 1 이상이어야 합니다: $burst" }
++    }
++
++    // 토큰 하나 = interval 나노초어치 적립. 정수로 세서 소수 오차 없이 채운다.
++    private val interval = (NANOS_PER_SECOND / ratePerSecond).toLong().coerceAtLeast(1)
++    private val capacity = interval * burst
++    private var credit = capacity
++    private var refilledAt = nanoTime()
++
++    @Synchronized
++    override fun tryAcquire(): FlowPermit? {
++        val now = nanoTime()
++        credit = minOf(capacity, credit + (now - refilledAt))
++        refilledAt = now
++        if (credit < interval) {
++            return null
++        }
++        credit -= interval
++        return FlowPermit.NONE
++    }
++
++    private companion object {
++        const val NANOS_PER_SECOND = 1_000_000_000.0
++    }
++}
+diff --git a/src/main/kotlin/sharev/common/domain/exception/ExceptionCategory.kt b/src/main/kotlin/sharev/common/domain/exception/ExceptionCategory.kt
+index 936ac8c..ad826e7 100644
+--- a/src/main/kotlin/sharev/common/domain/exception/ExceptionCategory.kt
++++ b/src/main/kotlin/sharev/common/domain/exception/ExceptionCategory.kt
+@@ -5,5 +5,6 @@ enum class ExceptionCategory {
+     CONFLICT,
+     FORBIDDEN,
+     BAD_REQUEST,
++    TOO_MANY_REQUESTS,
+     INTERNAL,
+ }
+diff --git a/src/main/kotlin/sharev/config/JoinFlowConfig.kt b/src/main/kotlin/sharev/config/JoinFlowConfig.kt
+new file mode 100644
+index 0000000..7b16de2
+--- /dev/null
++++ b/src/main/kotlin/sharev/config/JoinFlowConfig.kt
+@@ -0,0 +1,41 @@
++package sharev.config
++
++import org.slf4j.LoggerFactory
++import org.springframework.beans.factory.annotation.Value
++import org.springframework.context.annotation.Bean
++import org.springframework.context.annotation.Configuration
++import sharev.common.adapter.inbound.web.flow.ConcurrencyLimiter
++import sharev.common.adapter.inbound.web.flow.FlowLimiter
++import sharev.common.adapter.inbound.web.flow.TokenBucketLimiter
++
++/**
++ * 가입(POST /gatherings/{id}/cards) 유량 제어. 서버마다 따로 세어 자기 커넥션 풀을 지킨다.
++ * - sharev.flow.join.mode = off(기본 · 제한 없음) | concurrency(동시 처리 수) | rate(초당 들이는 수 · 토큰 버킷)
++ * - concurrency: sharev.flow.join.max-concurrent(기본 32)
++ * - rate: sharev.flow.join.rate-per-second(기본 33) · sharev.flow.join.burst(기본 33)
++ * 자리가 없으면 기다리지 않고 바로 429(JOIN_BUSY)로 돌려보낸다.
++ */
++@Configuration
++class JoinFlowConfig {
++    private val log = LoggerFactory.getLogger(javaClass)
++
++    @Bean
++    fun joinFlowLimiter(
++        @Value($$"${sharev.flow.join.mode:off}") mode: String,
++        @Value($$"${sharev.flow.join.max-concurrent:32}") maxConcurrent: Int,
++        @Value($$"${sharev.flow.join.rate-per-second:33}") ratePerSecond: Double,
++        @Value($$"${sharev.flow.join.burst:33}") burst: Int,
++    ): FlowLimiter {
++        val limiter = when (mode.trim().lowercase()) {
++            "off" -> FlowLimiter.UNLIMITED
++            "concurrency" -> ConcurrencyLimiter(maxConcurrent)
++            "rate" -> TokenBucketLimiter(ratePerSecond, burst)
++            else -> throw IllegalArgumentException("sharev.flow.join.mode는 off | concurrency | rate 중 하나여야 합니다: $mode")
++        }
++        log.info(
++            "join flow limiter: mode={} max-concurrent={} rate-per-second={} burst={}",
++            mode, maxConcurrent, ratePerSecond, burst,
++        )
++        return limiter
++    }
++}
+diff --git a/src/test/kotlin/sharev/ControllerTestSupport.kt b/src/test/kotlin/sharev/ControllerTestSupport.kt
+index 5af3c84..d2fd6f0 100644
+--- a/src/test/kotlin/sharev/ControllerTestSupport.kt
++++ b/src/test/kotlin/sharev/ControllerTestSupport.kt
+@@ -14,6 +14,7 @@ import org.springframework.context.ApplicationContext
+ import org.springframework.context.annotation.Import
+ import org.springframework.restdocs.mockmvc.RestDocumentationResultHandler
+ import org.springframework.test.web.servlet.MockMvc
++import sharev.config.JoinFlowConfig
+ import sharev.config.SecurityConfig
+ import tools.jackson.databind.ObjectMapper
+ 
+@@ -22,6 +23,7 @@ import tools.jackson.databind.ObjectMapper
+ @AutoConfigureRestDocs
+ @Import(
+     SecurityConfig::class,
++    JoinFlowConfig::class,
+     UseCaseMockRegistrar::class,
+ )
+ abstract class ControllerTestSupport {
+diff --git a/src/test/kotlin/sharev/card/adapter/inbound/web/controller/CardControllerFlowTest.kt b/src/test/kotlin/sharev/card/adapter/inbound/web/controller/CardControllerFlowTest.kt
+new file mode 100644
+index 0000000..b4d229a
+--- /dev/null
++++ b/src/test/kotlin/sharev/card/adapter/inbound/web/controller/CardControllerFlowTest.kt
+@@ -0,0 +1,154 @@
++package sharev.card.adapter.inbound.web.controller
++
++import org.assertj.core.api.Assertions.assertThat
++import org.assertj.core.api.Assertions.catchThrowable
++import org.junit.jupiter.api.DisplayName
++import org.junit.jupiter.api.Test
++import org.mockito.BDDMockito.given
++import org.mockito.Mockito.verifyNoInteractions
++import org.mockito.kotlin.any
++import org.springframework.beans.factory.annotation.Autowired
++import org.springframework.test.context.TestPropertySource
++import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get
++import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post
++import org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath
++import org.springframework.test.web.servlet.result.MockMvcResultMatchers.status
++import sharev.ControllerTestSupport
++import sharev.WithCustomMockUser
++import sharev.card.application.port.inbound.result.JoinCardResult
++import sharev.card.application.port.inbound.usecase.GetMyShareCodeUseCase
++import sharev.card.application.port.inbound.usecase.JoinCardUseCase
++import sharev.card.domain.exception.CardException
++import sharev.card.domain.exception.CardExceptionCode
++import sharev.common.adapter.inbound.web.flow.ConcurrencyLimiter
++import sharev.common.adapter.inbound.web.flow.FlowLimiter
++import java.util.*
++
++private val GATHERING_ID: UUID = UUID.randomUUID()
++
++private fun joinRequest() = post("/gatherings/{gatheringId}/cards", GATHERING_ID)
++
++@TestPropertySource(properties = ["sharev.flow.join.mode=concurrency", "sharev.flow.join.max-concurrent=1"])
++class CardControllerConcurrencyFlowTest : ControllerTestSupport() {
++
++    @Autowired
++    private lateinit var joinFlowLimiter: FlowLimiter
++
++    @Test
++    @WithCustomMockUser
++    @DisplayName("동시 처리 자리가 다 차 있으면 가입을 부르지 않고 바로 429(JOIN_BUSY)이고, 자리가 비면 다시 받는다")
++    fun join_whenFull_returns429() {
++        given(mockBean<JoinCardUseCase>().join(any())).willReturn(JoinCardResult(1L, 1234))
++        val held = joinFlowLimiter.tryAcquire()!! // 다른 가입이 처리 중인 것처럼 자리를 잡아 둔다
++
++        try {
++            mockMvc.perform(joinRequest())
++                .andExpect(status().isTooManyRequests)
++                .andExpect(jsonPath("$.code").value(CardExceptionCode.JOIN_BUSY.name))
++                .andExpect(jsonPath("$.message").value(CardExceptionCode.JOIN_BUSY.message))
++        } finally {
++            held.close()
++        }
++
++        mockMvc.perform(joinRequest()).andExpect(status().isCreated)
++    }
++
++    @Test
++    @WithCustomMockUser
++    @DisplayName("자리가 다 차서 거절할 때는 가입 유스케이스(DB)를 부르지 않는다")
++    fun join_whenFull_doesNotCallUseCase() {
++        val held = joinFlowLimiter.tryAcquire()!!
++
++        try {
++            mockMvc.perform(joinRequest()).andExpect(status().isTooManyRequests)
++        } finally {
++            held.close()
++        }
++
++        verifyNoInteractions(mockBean<JoinCardUseCase>())
++    }
++
++    @Test
++    @WithCustomMockUser
++    @DisplayName("가입이 업무 예외(409)로 끝나도 자리를 돌려준다")
++    fun join_whenBusinessException_releasesSlot() {
++        given(mockBean<JoinCardUseCase>().join(any())).willThrow(CardException(CardExceptionCode.JOIN_ALREADY))
++
++        mockMvc.perform(joinRequest()).andExpect(status().isConflict)
++
++        assertThat((joinFlowLimiter as ConcurrencyLimiter).available).isEqualTo(1)
++    }
++
++    @Test
++    @WithCustomMockUser
++    @DisplayName("가입이 처리하지 않은 예외(연결 시간 초과 같은)로 끝나도 자리를 돌려준다")
++    fun join_whenUnexpectedException_releasesSlot() {
++        given(mockBean<JoinCardUseCase>().join(any())).willThrow(IllegalStateException("connection timeout"))
++
++        val thrown = catchThrowable { mockMvc.perform(joinRequest()) }
++
++        assertThat(generateSequence(thrown) { it.cause }.any { it.message == "connection timeout" }).isTrue()
++        assertThat((joinFlowLimiter as ConcurrencyLimiter).available).isEqualTo(1)
++    }
++
++    @Test
++    @WithCustomMockUser
++    @DisplayName("가입 자리가 다 차 있어도 다른 API는 막지 않는다")
++    fun otherEndpoint_notLimited() {
++        given(mockBean<GetMyShareCodeUseCase>().getMyShareCode(any())).willReturn(1234)
++        val held = joinFlowLimiter.tryAcquire()!!
++
++        try {
++            mockMvc.perform(get("/gatherings/{gatheringId}/cards/me/share-code", GATHERING_ID))
++                .andExpect(status().isOk)
++        } finally {
++            held.close()
++        }
++    }
++}
++
++@TestPropertySource(
++    properties = [
++        "sharev.flow.join.mode=rate",
++        "sharev.flow.join.rate-per-second=0.001",
++        "sharev.flow.join.burst=2",
++    ]
++)
++class CardControllerRateFlowTest : ControllerTestSupport() {
++
++    @Test
++    @WithCustomMockUser
++    @DisplayName("토큰이 떨어지면 바로 429(JOIN_BUSY)")
++    fun join_overRate_returns429() {
++        given(mockBean<JoinCardUseCase>().join(any())).willReturn(JoinCardResult(1L, 1234))
++
++        mockMvc.perform(joinRequest()).andExpect(status().isCreated)
++        mockMvc.perform(joinRequest()).andExpect(status().isCreated)
++        mockMvc.perform(joinRequest())
++            .andExpect(status().isTooManyRequests)
++            .andExpect(jsonPath("$.code").value(CardExceptionCode.JOIN_BUSY.name))
++    }
++}
++
++// 설정이 없으면(mode=off) 가입은 이전과 같다.
++class CardControllerFlowOffTest : ControllerTestSupport() {
++
++    @Autowired
++    private lateinit var joinFlowLimiter: FlowLimiter
++
++    @Test
++    @WithCustomMockUser
++    @DisplayName("mode=off(기본)이면 제한이 없어 가입이 이전과 같다")
++    fun join_whenOff_unchanged() {
++        given(mockBean<JoinCardUseCase>().join(any())).willReturn(JoinCardResult(1L, 1234))
++
++        assertThat(joinFlowLimiter).isSameAs(FlowLimiter.UNLIMITED)
++        repeat(100) { joinFlowLimiter.tryAcquire() } // 닫지 않은 허가가 쌓여도
++
++        repeat(50) {
++            mockMvc.perform(joinRequest())
++                .andExpect(status().isCreated)
++                .andExpect(jsonPath("$.shareCode").value(1234))
++        }
++    }
++}
+diff --git a/src/test/kotlin/sharev/common/adapter/inbound/web/flow/FlowLimiterTest.kt b/src/test/kotlin/sharev/common/adapter/inbound/web/flow/FlowLimiterTest.kt
+new file mode 100644
+index 0000000..707da89
+--- /dev/null
++++ b/src/test/kotlin/sharev/common/adapter/inbound/web/flow/FlowLimiterTest.kt
+@@ -0,0 +1,156 @@
++package sharev.common.adapter.inbound.web.flow
++
++import org.assertj.core.api.Assertions.assertThat
++import org.assertj.core.api.Assertions.assertThatThrownBy
++import org.junit.jupiter.api.DisplayName
++import org.junit.jupiter.api.Test
++import java.util.concurrent.CountDownLatch
++import java.util.concurrent.Executors
++import java.util.concurrent.TimeUnit
++import java.util.concurrent.atomic.AtomicInteger
++
++class FlowLimiterTest {
++
++    @Test
++    @DisplayName("동시 처리: max개까지 들이고 그다음은 기다리지 않고 바로 거절한다. 하나가 끝나면 다시 들인다")
++    fun concurrency_rejectsWhenFull() {
++        val limiter = ConcurrencyLimiter(2)
++
++        val first = limiter.tryAcquire()
++        val second = limiter.tryAcquire()
++
++        assertThat(first).isNotNull
++        assertThat(second).isNotNull
++        assertThat(limiter.tryAcquire()).isNull()
++
++        first!!.close()
++        assertThat(limiter.tryAcquire()).isNotNull
++    }
++
++    @Test
++    @DisplayName("동시 처리: 일이 예외로 끝나도 자리를 돌려준다")
++    fun concurrency_releasesOnException() {
++        val limiter = ConcurrencyLimiter(1)
++
++        assertThatThrownBy {
++            limiter.tryAcquire()!!.use { throw IllegalStateException("db down") }
++        }.isInstanceOf(IllegalStateException::class.java)
++
++        assertThat(limiter.available).isEqualTo(1)
++        assertThat(limiter.tryAcquire()).isNotNull
++    }
++
++    @Test
++    @DisplayName("동시 처리: 같은 허가를 두 번 닫아도 자리는 한 번만 돌려준다")
++    fun concurrency_closeTwiceReleasesOnce() {
++        val limiter = ConcurrencyLimiter(1)
++        val permit = limiter.tryAcquire()!!
++
++        permit.close()
++        permit.close()
++
++        assertThat(limiter.available).isEqualTo(1)
++    }
++
++    @Test
++    @DisplayName("동시 처리: 여러 스레드가 몰려도 동시에 들인 수가 max를 넘지 않고, 다 끝나면 자리를 모두 돌려받는다")
++    fun concurrency_neverExceedsMaxUnderContention() {
++        val max = 4
++        val limiter = ConcurrencyLimiter(max)
++        val inFlight = AtomicInteger()
++        val peak = AtomicInteger()
++        val admitted = AtomicInteger()
++        val threads = 32
++        val start = CountDownLatch(1)
++        val executor = Executors.newFixedThreadPool(threads)
++        try {
++            repeat(threads) {
++                executor.submit {
++                    start.await()
++                    repeat(200) {
++                        limiter.tryAcquire()?.use {
++                            admitted.incrementAndGet()
++                            peak.accumulateAndGet(inFlight.incrementAndGet(), ::maxOf)
++                            Thread.onSpinWait()
++                            inFlight.decrementAndGet()
++                        }
++                    }
++                }
++            }
++            start.countDown()
++        } finally {
++            executor.shutdown()
++            assertThat(executor.awaitTermination(30, TimeUnit.SECONDS)).isTrue()
++        }
++
++        assertThat(admitted.get()).isPositive()
++        assertThat(peak.get()).isLessThanOrEqualTo(max)
++        assertThat(limiter.available).isEqualTo(max)
++    }
++
++    @Test
++    @DisplayName("토큰 버킷: 처음에는 burst개를 한꺼번에 들이고 그다음은 바로 거절한다")
++    fun rate_burstThenReject() {
++        val clock = FakeClock()
++        val limiter = TokenBucketLimiter(33.0, 33, clock::now)
++
++        repeat(33) { assertThat(limiter.tryAcquire()).isNotNull }
++        assertThat(limiter.tryAcquire()).isNull()
++    }
++
++    @Test
++    @DisplayName("토큰 버킷: 1/rate초마다 토큰이 하나씩 다시 찬다")
++    fun rate_refillsOneTokenPerInterval() {
++        val clock = FakeClock()
++        val limiter = TokenBucketLimiter(33.0, 33, clock::now)
++        repeat(33) { limiter.tryAcquire() }
++        val interval = (1_000_000_000 / 33.0).toLong()
++
++        clock.advance(interval - 1)
++        assertThat(limiter.tryAcquire()).isNull()
++
++        clock.advance(1)
++        assertThat(limiter.tryAcquire()).isNotNull
++        assertThat(limiter.tryAcquire()).isNull()
++
++        clock.advance(TimeUnit.SECONDS.toNanos(1))
++        repeat(33) { assertThat(limiter.tryAcquire()).isNotNull }
++        assertThat(limiter.tryAcquire()).isNull()
++    }
++
++    @Test
++    @DisplayName("토큰 버킷: 오래 쉬어도 burst개보다 많이 쌓이지 않는다")
++    fun rate_capsAtBurst() {
++        val clock = FakeClock()
++        val limiter = TokenBucketLimiter(33.0, 5, clock::now)
++
++        clock.advance(TimeUnit.MINUTES.toNanos(10))
++
++        repeat(5) { assertThat(limiter.tryAcquire()).isNotNull }
++        assertThat(limiter.tryAcquire()).isNull()
++    }
++
++    @Test
++    @DisplayName("끔: 언제나 들인다")
++    fun unlimited_alwaysAdmits() {
++        repeat(10_000) { assertThat(FlowLimiter.UNLIMITED.tryAcquire()).isNotNull }
++    }
++
++    @Test
++    @DisplayName("잘못된 설정값은 만들 때 바로 실패한다")
++    fun invalidSettings_failFast() {
++        assertThatThrownBy { ConcurrencyLimiter(0) }.isInstanceOf(IllegalArgumentException::class.java)
++        assertThatThrownBy { TokenBucketLimiter(0.0, 1) }.isInstanceOf(IllegalArgumentException::class.java)
++        assertThatThrownBy { TokenBucketLimiter(1.0, 0) }.isInstanceOf(IllegalArgumentException::class.java)
++    }
++
++    private class FakeClock {
++        private var nanos = 1_000_000_000L
++
++        fun now(): Long = nanos
++
++        fun advance(delta: Long) {
++            nanos += delta
++        }
++    }
++}
+diff --git a/src/test/kotlin/sharev/config/JoinFlowConfigTest.kt b/src/test/kotlin/sharev/config/JoinFlowConfigTest.kt
+new file mode 100644
+index 0000000..e7e4647
+--- /dev/null
++++ b/src/test/kotlin/sharev/config/JoinFlowConfigTest.kt
+@@ -0,0 +1,36 @@
++package sharev.config
++
++import org.assertj.core.api.Assertions.assertThat
++import org.assertj.core.api.Assertions.assertThatThrownBy
++import org.junit.jupiter.api.DisplayName
++import org.junit.jupiter.api.Test
++import sharev.common.adapter.inbound.web.flow.ConcurrencyLimiter
++import sharev.common.adapter.inbound.web.flow.FlowLimiter
++import sharev.common.adapter.inbound.web.flow.TokenBucketLimiter
++
++class JoinFlowConfigTest {
++    private val config = JoinFlowConfig()
++
++    @Test
++    @DisplayName("mode에 따라 끔 · 동시 처리 · 토큰 버킷을 고른다")
++    fun joinFlowLimiter_byMode() {
++        assertThat(config.joinFlowLimiter("off", 32, 33.0, 33)).isSameAs(FlowLimiter.UNLIMITED)
++        assertThat(config.joinFlowLimiter("concurrency", 32, 33.0, 33)).isInstanceOf(ConcurrencyLimiter::class.java)
++        assertThat(config.joinFlowLimiter(" RATE ", 32, 33.0, 33)).isInstanceOf(TokenBucketLimiter::class.java)
++    }
++
++    @Test
++    @DisplayName("동시 처리 모드는 max-concurrent만큼 자리를 둔다")
++    fun joinFlowLimiter_concurrencySize() {
++        val limiter = config.joinFlowLimiter("concurrency", 32, 33.0, 33) as ConcurrencyLimiter
++
++        assertThat(limiter.available).isEqualTo(32)
++    }
++
++    @Test
++    @DisplayName("모르는 mode는 기동 때 실패한다")
++    fun joinFlowLimiter_unknownMode() {
++        assertThatThrownBy { config.joinFlowLimiter("queue", 32, 33.0, 33) }
++            .isInstanceOf(IllegalArgumentException::class.java)
++    }
++}

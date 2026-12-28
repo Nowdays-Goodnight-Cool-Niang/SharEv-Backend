@@ -1,0 +1,17 @@
+{
+  "name": "카카오 인가: 로그인 화면 없이 바로 앱 콜백으로 돌려보낸다. 사용자 번호는 login_hint(9자리)로 받아 code에 싣는다.",
+  "request": {
+    "method": "GET",
+    "urlPath": "/oauth/authorize",
+    "queryParameters": {
+      "login_hint": { "matches": "[0-9]{9}" }
+    }
+  },
+  "response": {
+    "status": 302,
+    "headers": {
+      "Location": "{{request.query.redirect_uri}}?code=lt-{{request.query.login_hint}}&state={{urlEncode request.query.state}}"
+    },
+    "transformers": ["response-template"]
+  }
+}

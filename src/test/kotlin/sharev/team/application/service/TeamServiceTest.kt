@@ -22,6 +22,7 @@ import sharev.team.domain.exception.TeamExceptionCode
 import sharev.team.domain.model.Team
 import sharev.team.domain.model.TeamCertification
 import java.time.LocalDateTime
+import java.util.*
 
 class TeamServiceTest {
     private val saveTeamPort = mock(SaveTeamPort::class.java)
@@ -120,14 +121,16 @@ class TeamServiceTest {
         val accountId = 10L
         val teamId = 1L
         val existingTeam = team(teamId, "팀A", "내용")
+        val firstGatheringId = UUID.fromString("00000000-0000-0000-0000-000000000001")
+        val secondGatheringId = UUID.fromString("00000000-0000-0000-0000-000000000002")
         val gatheringSummaries = listOf(
-            gatheringSummary(title = "행사1"),
-            gatheringSummary(title = "행사2"),
+            gatheringSummary(gatheringId = firstGatheringId, title = "행사1"),
+            gatheringSummary(gatheringId = secondGatheringId, title = "행사2"),
         )
         val memberSummaries = listOf(
-            teamMemberSummary(name = "홍길동", email = "hong@test.com", role = MemberRole.ADMIN),
-            teamMemberSummary(name = "김철수", email = "kim@test.com", role = MemberRole.COMMON),
-            teamMemberSummary(name = "이영희", email = "lee@test.com", role = MemberRole.COMMON),
+            teamMemberSummary(memberId = 1L, name = "홍길동", email = "hong@test.com", role = MemberRole.ADMIN),
+            teamMemberSummary(memberId = 2L, name = "김철수", email = "kim@test.com", role = MemberRole.COMMON),
+            teamMemberSummary(memberId = 3L, name = "이영희", email = "lee@test.com", role = MemberRole.COMMON),
         )
 
         given(teamAccessPort.hasAccess(accountId, teamId)).willReturn(true)
@@ -142,11 +145,13 @@ class TeamServiceTest {
         assertThat(result.headcount).isEqualTo(3)
         assertThat(result.gatherings).hasSize(2)
         assertThat(result.gatherings[0].title).isEqualTo("행사1")
+        assertThat(result.gatherings.map { it.gatheringId }).containsExactly(firstGatheringId, secondGatheringId)
         assertThat(result.members).hasSize(3)
         assertThat(result.members[0].name).isEqualTo("홍길동")
         assertThat(result.members[0].role).isEqualTo(MemberRole.ADMIN.name)
         assertThat(result.members[1].role).isEqualTo(MemberRole.COMMON.name)
         assertThat(result.members[2].role).isEqualTo(MemberRole.COMMON.name)
+        assertThat(result.members.map { it.memberId }).containsExactly(1L, 2L, 3L)
     }
 
     @Test
@@ -214,8 +219,10 @@ class TeamServiceTest {
     )
 
     private fun gatheringSummary(
+        gatheringId: UUID,
         title: String,
     ) = TeamGatherings(
+        gatheringId = gatheringId,
         title = title,
         startAt = LocalDateTime.of(2026, 6, 1, 10, 0),
         endAt = LocalDateTime.of(2026, 6, 1, 12, 0),
@@ -223,10 +230,12 @@ class TeamServiceTest {
     )
 
     private fun teamMemberSummary(
+        memberId: Long,
         name: String,
         email: String,
         role: MemberRole = MemberRole.COMMON,
     ) = TeamMembers(
+        memberId = memberId,
         name = name,
         role = role.name,
         email = email,

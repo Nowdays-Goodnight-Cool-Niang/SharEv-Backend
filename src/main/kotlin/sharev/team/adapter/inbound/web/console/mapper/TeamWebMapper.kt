@@ -28,6 +28,6 @@ fun TeamDetailResult.toResponse() = TeamDetailResponse(
     createdAt = createdAt,
     headcount = headcount,
     certification = certification.name,
-    gatherings = gatherings.map { GatheringInfoResponse(it.title, it.startAt!!, it.endAt!!, it.place) },
-    members = members.map { TeamMemberInfoResponse(it.name, it.email, it.role) },
+    gatherings = gatherings.map { GatheringInfoResponse(it.gatheringId, it.title, it.startAt!!, it.endAt!!, it.place) },
+    members = members.map { TeamMemberInfoResponse(it.memberId, it.name, it.email, it.role) },
 )

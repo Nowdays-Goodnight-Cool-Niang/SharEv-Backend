@@ -1,0 +1,4 @@
+# 빌드 변형 jar · 받은 도구(OTel 에이전트) · 회차 결과는 git에 올리지 않는다.
+build/
+tools/
+results/

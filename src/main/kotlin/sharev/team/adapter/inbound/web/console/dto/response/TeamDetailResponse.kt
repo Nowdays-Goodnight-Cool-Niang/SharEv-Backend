@@ -1,6 +1,7 @@
 package sharev.team.adapter.inbound.web.console.dto.response
 
 import java.time.LocalDateTime
+import java.util.*
 
 data class TeamDetailResponse(
     val id: Long,
@@ -14,6 +15,7 @@ data class TeamDetailResponse(
 )
 
 data class GatheringInfoResponse(
+    val gatheringId: UUID,
     val title: String,
     val startAt: LocalDateTime,
     val endAt: LocalDateTime,
@@ -21,6 +23,7 @@ data class GatheringInfoResponse(
 )
 
 data class TeamMemberInfoResponse(
+    val memberId: Long,
     val name: String,
     val email: String,
     val role: String,
