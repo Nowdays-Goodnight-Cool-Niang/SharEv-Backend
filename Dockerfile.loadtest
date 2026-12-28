@@ -1,0 +1,14 @@
+FROM azul/zulu-openjdk:21.0.11
+
+ARG VARIANT=after
+
+WORKDIR /app
+COPY loadtest/build/${VARIANT}.jar app.jar
+COPY loadtest/build/${VARIANT}.txt build.txt
+
+EXPOSE 8080
+
+ENV TZ=Asia/Seoul
+ENV VARIANT=${VARIANT}
+
+ENTRYPOINT ["java", "-jar", "app.jar"]

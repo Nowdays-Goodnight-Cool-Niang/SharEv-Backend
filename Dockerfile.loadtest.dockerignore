@@ -1,0 +1,4 @@
+# Dockerfile.loadtest 빌드 컨텍스트에는 변형 jar와 빌드 기록만 보낸다.
+*
+!loadtest/build/*.jar
+!loadtest/build/*.txt

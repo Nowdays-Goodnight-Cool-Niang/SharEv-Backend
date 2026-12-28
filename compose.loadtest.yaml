@@ -1,0 +1,161 @@
+# 로컬 부하 측정 스택(loadtest/README.md)
+#   k6 ─▶ app1·app2·app3 ─▶ toxiproxy(지연 주입) ─▶ postgres
+#                       ├─▶ redis(세션 공유)
+#                       └─▶ fake-kakao(가짜 카카오 OAuth · WireMock)
+#   VARIANT=after docker compose -f compose.loadtest.yaml up -d --build
+# 변형 · 자원 상한 · 풀 크기 · 계측은 환경변수로 바꾼다(아래 ${...:-기본값}).
+name: sharev-loadtest
+
+x-app: &app
+  build:
+    context: .
+    dockerfile: Dockerfile.loadtest
+    args:
+      VARIANT: ${VARIANT:-after}
+  image: sharev-loadtest-app:${VARIANT:-after}
+  environment:
+    SPRING_PROFILES_ACTIVE: loadtest
+    SPRING_CONFIG_ADDITIONAL_LOCATION: optional:file:/config/
+    SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${POOL_SIZE:-10}
+    # range 변형의 순번 구간 크기 N(sharev.join-order.range-size · 다른 변형은 쓰지 않음)
+    RANGE_SIZE: ${RANGE_SIZE:-1}
+    # flow 변형의 가입 유량 제어(sharev.flow.join.* · off | concurrency | rate · 다른 변형은 쓰지 않음)
+    FLOW_MODE: ${FLOW_MODE:-off}
+    FLOW_MAX_CONCURRENT: ${FLOW_MAX_CONCURRENT:-32}
+    FLOW_RATE: ${FLOW_RATE:-33}
+    FLOW_BURST: ${FLOW_BURST:-33}
+    # 연결 대기 포기선(Hikari connectionTimeout ms · 모든 변형 · 기본 30000 = Hikari 기본값)
+    HIKARI_CONNECTION_TIMEOUT: ${HIKARI_CONNECTION_TIMEOUT:-30000}
+    # TRACING=on이면 OpenTelemetry 에이전트를 붙인다(기본은 붙이지 않음 · 변형과 무관하게 똑같이 붙는다).
+    JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=75 ${TRACING:+-javaagent:/otel/opentelemetry-javaagent.jar}
+    OTEL_SERVICE_NAME: sharev
+    OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+    OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+    OTEL_TRACES_SAMPLER: parentbased_traceidratio
+    OTEL_TRACES_SAMPLER_ARG: ${OTEL_SAMPLING:-1.0}
+    OTEL_METRICS_EXPORTER: none
+    OTEL_LOGS_EXPORTER: none
+    LOADTEST_TRACING: ${TRACING:-off}
+  volumes:
+    - ./loadtest/config:/config:ro
+    - ./loadtest/tools:/otel:ro
+  depends_on:
+    db-init:
+      condition: service_completed_successfully
+    toxiproxy:
+      condition: service_started
+    redis:
+      condition: service_healthy
+    fake-kakao:
+      condition: service_started
+  deploy:
+    resources:
+      limits:
+        cpus: "${APP_CPUS:-1}"
+        memory: ${APP_MEM:-1g}
+
+services:
+  app1:
+    <<: *app
+    ports:
+      - "127.0.0.1:8081:8080"
+
+  app2:
+    <<: *app
+    ports:
+      - "127.0.0.1:8082:8080"
+
+  app3:
+    <<: *app
+    ports:
+      - "127.0.0.1:8083:8080"
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: share_me
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    command: [ "postgres", "-c", "max_connections=200" ]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U postgres -d share_me" ]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    deploy:
+      resources:
+        limits:
+          cpus: "${PG_CPUS:-2}"
+          memory: ${PG_MEM:-2g}
+
+  # 스키마(ddl.sql)와 시드(계정 · oauth_accounts · 팀)를 한 번만 적용한다. 이미 있으면 건너뛴다(앱 재시작이 데이터를 지우지 않음).
+  db-init:
+    image: postgres:16-alpine
+    environment:
+      PGHOST: postgres
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGDATABASE: share_me
+      ACCOUNTS: ${ACCOUNTS:-9000}
+    volumes:
+      - ./src/main/resources/ddl.sql:/loadtest/ddl.sql:ro
+      - ./loadtest/sql/seed.sql:/loadtest/seed.sql:ro
+      - ./loadtest/scripts/init-db.sh:/loadtest/init-db.sh:ro
+    entrypoint: [ "sh", "/loadtest/init-db.sh" ]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  # 앱 → postgres 사이 지연 주입(loadtest/scripts/latency.sh). 프록시는 toxiproxy.json으로 시작 때 만든다.
+  toxiproxy:
+    image: ghcr.io/shopify/toxiproxy:2.12.0
+    command: [ "-host=0.0.0.0", "-config=/config/toxiproxy.json" ]
+    volumes:
+      - ./loadtest/toxiproxy.json:/config/toxiproxy.json:ro
+    ports:
+      - "127.0.0.1:8474:8474"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: [ "CMD", "redis-cli", "ping" ]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  # 가짜 카카오 OAuth(인가 · 토큰 · 사용자 정보). 응답 모양은 loadtest/fake-kakao/mappings.
+  fake-kakao:
+    image: wiremock/wiremock:3.13.1
+    command: [ "--port", "8080", "--no-request-journal", "--disable-banner" ]
+    volumes:
+      - ./loadtest/fake-kakao:/home/wiremock:ro
+    ports:
+      - "127.0.0.1:8089:8080"
+
+  # 추적 수집기(TRACING=on일 때만 · 프로필 tracing). UI = http://127.0.0.1:16686
+  jaeger:
+    image: jaegertracing/all-in-one:1.74.0
+    profiles: [ "tracing" ]
+    ports:
+      - "127.0.0.1:16686:16686"
+
+  # 부하 생성기. up에는 뜨지 않고 run으로만 부른다(loadtest/scripts/run-k6.sh).
+  k6:
+    image: grafana/k6:1.3.0
+    profiles: [ "tools" ]
+    volumes:
+      - ./loadtest/k6:/scripts:ro
+      - ./loadtest/results:/results
+    deploy:
+      resources:
+        limits:
+          cpus: "${K6_CPUS:-2}"
+
+volumes:
+  pgdata:

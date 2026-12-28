@@ -1,0 +1,13 @@
+diff --git a/src/main/kotlin/sharev/card/application/service/CardService.kt b/src/main/kotlin/sharev/card/application/service/CardService.kt
+index c91933c..883a6f3 100644
+--- a/src/main/kotlin/sharev/card/application/service/CardService.kt
++++ b/src/main/kotlin/sharev/card/application/service/CardService.kt
+@@ -56,7 +56,7 @@ class CardService(
+ 
+         validateJoinTarget(gatheringId, accountId)
+ 
+-        val joinOrder = issueJoinOrderPort.issue(gatheringId)
++        val joinOrder = transactionTemplate.execute { issueJoinOrderPort.issue(gatheringId) }
+ 
+         val shareCode = shareCodeConverter.toShareCode(gatheringId, joinOrder)
+         val card = transactionTemplate.execute { saveCardPort.join(gatheringId, accountId, joinOrder) }
